@@ -4,15 +4,11 @@ import { verifyEvent, type Event as NostrEvent } from 'nostr-tools'
 export const rpcEndpoint = () =>
     import.meta.env.DEV ? 'http://localhost:3000' : import.meta.env.VITE_BACKEND_ENDPOINT
 
-type VerifyProfileParams = {
-    nostrPublicKey: string
-    profileEventId: string
-    tgInitData: string
-}
-
-export type BotInfo = {
-    username: string
-}
+export const notifyPayment = async (paymentEventId: string) =>
+    rpc('notify-payment', {
+        paymentEventId,
+        tgInitData: retrieveRawInitData()
+    })
 
 const rpc = (operation: string, payload: Record<string, unknown>) =>
     fetch(new URL('/rpc', rpcEndpoint()), {
@@ -24,21 +20,16 @@ const rpc = (operation: string, payload: Record<string, unknown>) =>
         body: JSON.stringify({ operation, payload })
     })
 
+export type BotInfo = {
+    username: string
+}
+
 export const normalizeContact = (contact: string) => {
     const value = contact.trim().replace(/\s+/g, '')
     if (value.startsWith('@')) return value.slice(1).toLowerCase()
     if (/^\+?\d+$/.test(value)) return value.startsWith('+') ? value : `+${value}`
     return value.toLowerCase()
 }
-
-export const verifyProfile = (params: VerifyProfileParams) =>
-    rpc('verify-profile', params)
-
-export const notifyPayment = async (paymentEventId: string) =>
-    rpc('notify-payment', {
-        paymentEventId,
-        tgInitData: retrieveRawInitData()
-    })
 
 export type RegisterWebhookResponse = {
     webhookUrl: string

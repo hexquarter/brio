@@ -9,7 +9,7 @@ import { Progress } from "@/components/ui/progress";
 
 import type { BreezSdk } from '@breeztech/breez-sdk-spark/web'
 import { useNavigate } from "react-router-dom";
-import { publishAndVerifyProfile } from "@/lib/nostr/profile";
+import { syncWalletProfile } from "@/lib/nostr/profile";
 import { getTelegramUsername } from "@/lib/telegram/username";
 import { passkeyUnavailableReason } from "@/lib/wallet/passkey";
 import {
@@ -121,7 +121,7 @@ export function SecureWalletPage() {
             }
 
             step = 'publishing profile'
-            await publishAndVerifyProfile(mnemonic, sdk, btcAddress)
+            await syncWalletProfile(mnemonic, sdk, btcAddress)
 
             setProgressValue(100)
             setProgressLabel(t('walletSecure.progress100'))

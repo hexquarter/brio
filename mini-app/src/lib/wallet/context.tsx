@@ -34,27 +34,17 @@ import {
 import { clearSecureExport } from '@/lib/wallet/backup';
 import { clearContacts } from '@/lib/wallet/contact';
 import { clearNostrIdentity } from '@/lib/nostr/identity';
-import { publishAndVerifyProfile, detectExistingNostrProfile } from '@/lib/nostr/profile';
+import { syncWalletProfile } from '@/lib/nostr/profile';
 import { getTelegramUsername } from '@/lib/telegram/username';
 import {
-    clearProfileOverrides,
     clearProfileSynced,
     clearSessionMnemonic,
     getSessionMnemonic,
     isProfileSynced,
     storeSessionMnemonic
 } from '@/lib/wallet/session';
-import {
-    clearDismissedProfileEventId,
-    clearFoundProfile,
-    getSessionWalletSource,
-    setFoundProfile,
-    setNostrDerivedWallet
-} from '@/lib/wallet/session';
 
 export { getSessionMnemonic, storeSessionMnemonic } from '@/lib/wallet/session';
-
-export type LightningAddressClaimResult = 'registered' | 'taken' | 'invalid' | 'failed'
 
 // Allowed username for a Lightning address (user@domain).
 export const LIGHTNING_USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -68,7 +58,6 @@ export type WalletContextType = {
     recoverWalletWithPasskey: (options?: { password?: string }) => Promise<void>
     breezSdk: BreezSdk | undefined;
     getLnUrl: (breezSdk: BreezSdk) => Promise<string | null>
-    claimLightningAddress: (username: string) => Promise<LightningAddressClaimResult>
     getBtcAddress: (breezSdk: BreezSdk) => Promise<string | null>,
     currency: string,
     changeCurrency: (currency: string) => void,
@@ -246,13 +235,9 @@ export const WalletProvider = ({children}: {children: ReactNode}) => {
             clearSecureExport()
         }
         clearProfileSynced()
-        clearProfileOverrides()
-        clearFoundProfile()
-        clearDismissedProfileEventId()
         clearContacts()
         clearSessionMnemonic()
         clearNostrIdentity()
-        setNostrDerivedWallet(false)
 
         try {
             await breezSdk?.disconnect()
@@ -302,14 +287,8 @@ export const WalletProvider = ({children}: {children: ReactNode}) => {
         sessionStorage.removeItem(WALLET_LN_URL)
         sessionStorage.removeItem(WALLET_BTC_ADDRESS)
         clearProfileSynced()
-        clearProfileOverrides()
-        clearFoundProfile()
-        clearDismissedProfileEventId()
         clearContacts()
         clearSecureExport()
-        // Remember wallets derived from a Nostr connection so the Nostr
-        // identity is re-derived from the phrase's entropy after a reload.
-        setNostrDerivedWallet(getSessionWalletSource() === 'nostr')
         storeSessionMnemonic(mnemonic)
         setLnUrl(null)
         setBtcAddress(null)
@@ -397,71 +376,6 @@ export const WalletProvider = ({children}: {children: ReactNode}) => {
         return null
     }
 
-    // Claims a Lightning address username on demand (Receive page
-    // customization). Updates the cached address and re-publishes the Nostr
-    // profile so the new address becomes discoverable.
-    const claimLightningAddress = async (username: string): Promise<LightningAddressClaimResult> => {
-        if (!breezSdk) {
-            return 'failed'
-        }
-
-        const target = username.trim().toLowerCase()
-        if (!LIGHTNING_USERNAME_PATTERN.test(target)) {
-            return 'invalid'
-        }
-
-        try {
-            const request = { username: target }
-            if (!(await breezSdk.checkLightningAddressAvailable(request))) {
-                // The username may already belong to this wallet, e.g. when it
-                // was claimed on another device.
-                const existing = await breezSdk.getLightningAddress()
-                if (existing?.lightningAddress?.split('@')[0] === target) {
-                    rememberLightningAddress(existing)
-                    return 'registered'
-                }
-                return 'taken'
-            }
-
-            await breezSdk.registerLightningAddress(request)
-
-            // The SDK can take a moment to expose the freshly registered address.
-            let info = await breezSdk.getLightningAddress()
-            for (let attempt = 0; !info?.lightningAddress && attempt < 3; attempt++) {
-                await new Promise<void>(resolve => setTimeout(resolve, 300))
-                info = await breezSdk.getLightningAddress()
-            }
-            if (!info?.lightningAddress) {
-                return 'failed'
-            }
-            rememberLightningAddress(info)
-
-            // Best-effort: make the new address discoverable again.
-            const mnemonic = getSessionMnemonic()
-            if (mnemonic) {
-                try {
-                    const btcAddress = await getBtcAddress(breezSdk)
-                    if (btcAddress) {
-                        await publishAndVerifyProfile(mnemonic, breezSdk, btcAddress)
-                    }
-                } catch (error) {
-                    console.warn('Unable to re-publish the Nostr profile:', error)
-                }
-            }
-            return 'registered'
-        } catch (error) {
-            console.warn('Unable to claim the Lightning address:', error)
-            return 'failed'
-        }
-    }
-
-    const rememberLightningAddress = (info: NonNullable<Awaited<ReturnType<BreezSdk['getLightningAddress']>>>) => {
-        const address = info.lightningAddress ?? info.lnurl?.url
-        if (!address) return
-        setLnUrl(address)
-        sessionStorage.setItem(WALLET_LN_URL, address)
-    }
-
     const getBtcAddress = async (breezSdk: BreezSdk) => {
         if (btcAddress) {
             return btcAddress
@@ -498,15 +412,7 @@ export const WalletProvider = ({children}: {children: ReactNode}) => {
             if (!address) {
                 return
             }
-            // Friendly linking: if the derived key already has a profile with
-            // different identity fields (e.g. after a restore), surface the
-            // choice in Settings instead of silently overwriting it.
-            const existing = await detectExistingNostrProfile(mnemonic)
-            if (existing) {
-                setFoundProfile(existing)
-                return
-            }
-            await publishAndVerifyProfile(mnemonic, sdk, address)
+            await syncWalletProfile(mnemonic, sdk, address)
         } catch (e) {
             // Profile sync is best-effort and must never block wallet unlock.
             console.warn('Failed to sync Nostr profile:', e)
@@ -527,7 +433,6 @@ export const WalletProvider = ({children}: {children: ReactNode}) => {
                 recoverWalletWithPasskey,
                 breezSdk,
                 getLnUrl,
-                claimLightningAddress,
                 getBtcAddress,
                 checkWallet
             }}

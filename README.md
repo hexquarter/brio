@@ -1,6 +1,8 @@
 # Brio Bitcoin Wallet
 
-Brio is a Telegram Mini App for managing Bitcoin and Lightning payments with the Breez SDK Spark (`@breeztech/breez-sdk-spark` 0.28). It is a single-purpose wallet; polls, app switching, support messaging, and database-backed user services have been removed.
+Brio is a Telegram Mini App for managing Bitcoin and Lightning payments with the Breez SDK Spark (`@breeztech/breez-sdk-spark` 0.28). It is a single-purpose wallet: lightning, self-custodial, with phone number/username search.
+
+Nostr is not a feature layer here — it is only infrastructure. The wallet keeps its keys and funds locally; Nostr relays simply store and serve the wallet metadata (kind `0` profiles) and payment records, which removes the need for a hosted backend directory and makes the lookup decentralized.
 
 ## Wallet security
 
@@ -8,38 +10,39 @@ Wallet onboarding creates a Breez-compatible recovery seed locally. A WebAuthn p
 
 Passkey PRF requires a secure origin and an authenticator/browser that supports WebAuthn PRF. Brio does not send wallet seed material or passkey credentials to the backend. The Breez SDK still receives the decrypted recovery seed locally when it is initialized.
 
-## Nostr identity and metadata
+## Nostr: storage and search only
 
-The wallet derives its Nostr identity from the wallet mnemonic using NIP-06 (`m/44'/1237'/0'/0/0`). Profile and payment events are signed and published by the client:
+The wallet derives a Nostr identity from the wallet mnemonic using NIP-06 (`m/44'/1237'/0'/0/0`) and the client signs and publishes everything itself:
 
-- **Profile** — standard Nostr kind `0`. The content contains the Lightning address, LNURL, Bitcoin address, and taproot address. `contact` tags contain SHA-256 digests of the Telegram username.
-- **Payment** — addressable kind `30078` with `d=brio:payment:<paymentId>`, `t=brio-payment`, and an optional `p` recipient pubkey or `contact` digest. Content is NIP-44 encrypted to the Brio service public key. Lightning payments also include the shared `paymentHash`, which the Telegram notification uses to open the received payment.
-- **Verification attestation** — published by the backend after validating Telegram init data. Kind `30078`, `d=brio:verified:<nostrPubkey>`, `p=<nostrPubkey>`, `e=<profileEventId>`, `t=brio-verified`. Content is NIP-44 encrypted to the service key.
+- **Profile** — standard Nostr kind `0`. The content carries the Lightning address, LNURL, and Bitcoin address; `contact` tags carry the SHA-256 digest of the Telegram username. This is the whole search index: to find a recipient by handle or phone number, the client hashes the normalized contact and queries the relays for kind `0` profiles tagged with that digest. No backend involvement.
+- **Payment record** — addressable kind `30078` with `d=brio:payment:<paymentId>`, `t=brio-payment`, a `p` recipient pubkey when known, and a `payment_hash` tag for Lightning payments. The content is NIP-44 encrypted (to the recipient's key when known, otherwise to the sender's own key), so relays never see payment details. The record is what the Telegram notification opens.
 
-Contact lookup happens client-side: the client normalizes and hashes the handle (or phone number), queries relays for the service's verification attestation with that `contact` hash, then reads the referenced kind `0` profile. Only the Telegram username from signed init data is attested; phone-number hashes are not verified because Telegram init data does not contain a verifiable phone number.
+There are no verification attestations, NIP-58 badges, NIP-05 directory, npubcash/Cashu rail, or Nostr-based wallet recovery in this build.
 
 ## Backend
 
-The backend is a stateless Cloudflare Worker. It has no database and no server process to manage. It verifies Telegram Mini App init data, signs verification attestations, and sends Telegram payment notifications. Nostr relays store and serve all wallet metadata and payment events.
+The backend is a stateless Cloudflare Worker. It verifies Telegram Mini App init data, sends Telegram payment notifications, and answers relay configuration lookups. It has no database and no Nostr keys — relays store and serve all wallet metadata and payment events.
 
 ### Endpoints
 
 - `GET /` — health check.
-- `GET /config` — returns `{ servicePublicKey, relays }` for clients that are not built with the corresponding environment variables.
-- `POST /rpc` — JSON RPC for `bot-info`, `verify-profile`, and `notify-payment`.
-- `POST /telegram/webhook` — Telegram bot webhook. Long polling is no longer used.
+- `GET /config` — returns `{ relays }` for clients that are not built with `VITE_NOSTR_RELAYS`.
+- `POST /rpc` — JSON RPC for `bot-info`, `notify-payment`, and `register-payment-webhook`.
+- `POST /telegram/webhook` — Telegram bot webhook.
+- `POST /spark/webhook` — Breez Spark offline-payment webhook. Notifies the registered chat when a Lightning receive or on-chain deposit settles while the app is closed.
 
 ### Required backend environment
 
 Set secrets and variables with Wrangler (`wrangler secret put ...` for secrets):
 
 - `BOT_TOKEN` — Telegram bot token.
-- `NOSTR_PRIVATE_KEY` — service Nostr private key as `nsec` or 32-byte hex. Keep it secret; encrypted metadata is readable by this service key.
 - `NOSTR_RELAYS` — comma-separated Nostr relay WebSocket URLs used for event publication and lookup.
 - `BOT_USERNAME` — optional bot username, avoids a `getMe` call.
 - `TELEGRAM_WEBHOOK_SECRET` — optional secret checked against `X-Telegram-Bot-Api-Secret-Token`.
+- `WEBHOOK_HMAC_SECRET` — optional secret used to derive the per-wallet Spark webhook token. Falls back to `BOT_TOKEN`.
 - `ENVIRONMENT` — set to `development` only for local development.
 - `ALLOW_UNVERIFIED_TELEGRAM_DEV=true` — optional development-only bypass. Requires `ENVIRONMENT=development`.
+- `BRIO_KV` — optional KV namespace. Stores the wallet registry (chat id + per-wallet webhook secret) that the Spark webhook and payment notifications rely on.
 
 `backend/wrangler.toml` contains non-secret defaults for `NOSTR_RELAYS` and `ENVIRONMENT`. Use `backend/.dev.vars` for local secrets; `.dev.vars.example` is a template.
 
@@ -70,7 +73,6 @@ Set these build-time variables (for example in `mini-app/.env`):
 - `VITE_BACKEND_ENDPOINT` — deployed Worker URL.
 - `VITE_BREEZ_API_KEY` — Breez SDK API key.
 - `VITE_NOSTR_RELAYS` — optional comma-separated relay URLs. Falls back to `GET /config`, then public defaults.
-- `VITE_NOSTR_SERVICE_PUBKEY` — optional service Nostr public key. Falls back to `GET /config`.
 - `VITE_WEBAUTHN_RP_ID` — optional WebAuthn relying party ID. Defaults to the current hostname.
 - `VITE_WEBAUTHN_RP_NAME` — optional WebAuthn relying party name. Defaults to `Brio Wallet`.
 - `VITE_WEBAUTHN_PRF_SALT` — optional PRF salt. Defaults to a Brio-specific value.
@@ -108,6 +110,6 @@ Resetting a wallet keeps an encrypted copy of the vault on the device. After a r
 
 Contacts and the display currency are kept in session storage only. They are never uploaded to Telegram or the backend.
 
-If onboarding fails with "No Nostr relay accepted the event", the relays are unreachable or rejected the write from your network. The error lists each relay's result. Set `VITE_NOSTR_RELAYS` and the backend `NOSTR_RELAYS` to relays reachable from your network; keep both lists aligned so profiles and verification attestations are published and queried on the same relays. The defaults are `relay.primal.net`, `relay.snort.social`, `relay.nostr.net`, `nostr.bitcoiner.social`, and `relay.nostrcheck.me`.
+If onboarding fails with "No Nostr relay accepted the event", the relays are unreachable or rejected the write from your network. The error lists each relay's result. Set `VITE_NOSTR_RELAYS` and the backend `NOSTR_RELAYS` to relays reachable from your network; keep both lists aligned so profiles and payment records are published and queried on the same relays. The defaults are `relay.primal.net`, `relay.snort.social`, `relay.nostr.net`, `nostr.bitcoiner.social`, and `relay.nostrcheck.me`.
 
-The client publishes profile and payment events directly to Nostr relays; the backend is only involved in verification attestations and Telegram notifications.
+The client publishes profiles and payment records directly to Nostr relays; the backend is only involved in Telegram notifications and webhook registration.

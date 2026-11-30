@@ -41,7 +41,6 @@ jobs:
           VITE_TELEGRAM_BOT_USERNAME: ${{ secrets.VITE_TELEGRAM_BOT_USERNAME }}
           # Optional, add as repository secrets if you need to override defaults:
           # VITE_NOSTR_RELAYS: ${{ secrets.VITE_NOSTR_RELAYS }}
-          # VITE_NOSTR_SERVICE_PUBKEY: ${{ secrets.VITE_NOSTR_SERVICE_PUBKEY }}
           # VITE_WEBAUTHN_RP_ID: ${{ secrets.VITE_WEBAUTHN_RP_ID }}
           # VITE_WEBAUTHN_RP_NAME: ${{ secrets.VITE_WEBAUTHN_RP_NAME }}
         run: |

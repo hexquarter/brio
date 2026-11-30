@@ -12,8 +12,6 @@ import { fetchBotInfo } from '@/lib/wallet/api';
 import { Button } from '@/components/ui/button';
 import { haptics } from '@/lib/telegram/ui';
 import { cn } from '@/lib/utils';
-import { LightningAddressSetup } from '@/components/wallet/LightningAddressSetup';
-import { NostrReceive } from '@/components/wallet/NostrReceive';
 
 type ReceiveError = 'unavailable' | 'failed' | null
 
@@ -29,7 +27,6 @@ export const WalletReceivePage : React.FC = () => {
     const [btcError, setBtcError] = useState<ReceiveError>(null)
     const [lnReloadKey, setLnReloadKey] = useState(0)
     const [btcReloadKey, setBtcReloadKey] = useState(0)
-    const [customizeOpen, setCustomizeOpen] = useState(false)
 
     // Load the Lightning address and the Bitcoin address independently. The
     // Bitcoin address can be slow or fail while the Lightning QR is already
@@ -207,40 +204,19 @@ export const WalletReceivePage : React.FC = () => {
                 <TabsList>
                     <TabsTrigger value="lightning">{t('wallet.receive.lightningTitle')}</TabsTrigger>
                     <TabsTrigger value="btc">{t('wallet.receive.btcTitle')}</TabsTrigger>
-                    <TabsTrigger value="nostr">{t('wallet.receive.nostrTab')}</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="lightning">
                     {lnLoading && loadingCard}
-                    {!lnLoading && lnError && (
-                        <LightningAddressSetup onDone={() => setLnReloadKey(key => key + 1)} />
-                    )}
-                    {!lnLoading && !lnError && lnURL && (
-                        <div className="flex flex-col items-center gap-2">
-                            {addressCard(
-                                lnURL,
-                                t('wallet.receive.lightningOffer'),
-                                () => void copyLightningAddress(),
-                                () => void shareLightningAddress()
-                            )}
-                            {customizeOpen ? (
-                                <LightningAddressSetup onDone={() => {
-                                    setCustomizeOpen(false)
-                                    setLnReloadKey(key => key + 1)
-                                }} />
-                            ) : (
-                                <button
-                                    type="button"
-                                    className="text-xs text-gray-400 underline-offset-2 hover:underline"
-                                    onClick={() => {
-                                        haptics.selection()
-                                        setCustomizeOpen(true)
-                                    }}
-                                >
-                                    {t('wallet.receive.customizeAddressButton')}
-                                </button>
-                            )}
-                        </div>
+                    {!lnLoading && lnError && errorCard(lnError, () => {
+                        haptics.selection()
+                        setLnReloadKey(key => key + 1)
+                    })}
+                    {!lnLoading && !lnError && lnURL && addressCard(
+                        lnURL,
+                        t('wallet.receive.lightningOffer'),
+                        () => void copyLightningAddress(),
+                        () => void shareLightningAddress()
                     )}
                 </TabsContent>
 
@@ -253,10 +229,6 @@ export const WalletReceivePage : React.FC = () => {
                         () => void copyBitcoinAddress(),
                         () => void shareBitcoinAddress()
                     )}
-                </TabsContent>
-
-                <TabsContent value="nostr">
-                    <NostrReceive />
                 </TabsContent>
             </Tabs>
         </div>

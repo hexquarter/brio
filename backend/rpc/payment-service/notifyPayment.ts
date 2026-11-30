@@ -3,14 +3,8 @@ import type { Env } from '../../env.js'
 import { json } from '../../http.js'
 import { getBotInfo, sendTelegramMessage } from '../../bot/index.js'
 import { verifyTelegramUser } from '../telegram-auth.js'
-import {
-  findAttestationByContact,
-  findAttestationByPubkey,
-  getPaymentEvent,
-  getPaymentRecipient,
-  readAttestation,
-  readPayment
-} from '../nostr.js'
+import { getPaymentEvent, getPaymentRecipient, readPaymentReference } from '../nostr.js'
+import { readWalletRegistry } from '../../webhooks/common.js'
 
 const NotifySchema = z.object({
   paymentEventId: z.string().regex(/^[0-9a-f]{64}$/i),
@@ -28,35 +22,33 @@ export const notifyPaymentHandler = async (payload: unknown, env: Env) => {
     const paymentEvent = await getPaymentEvent(env, parsed.data.paymentEventId)
     if (!paymentEvent) return json({ error: 'payment event not found' }, 404)
 
-    const senderAttestation = await findAttestationByPubkey(env, paymentEvent.pubkey)
-    if (!senderAttestation) {
-      return json({ error: 'payment sender is not verified' }, 403)
-    }
-    const sender = readAttestation(env, senderAttestation)
-    if (sender.chatId !== telegramUser.id) {
+    // Consistency check: when the sending wallet is in the registry, its
+    // chat id must match the Telegram user that sent the notification
+    // request. Wallets without a webhook registration are accepted.
+    const sender = await readWalletRegistry(env, paymentEvent.pubkey)
+    if (sender && sender.chatId !== telegramUser.id) {
       return json({ error: 'payment does not belong to this Telegram user' }, 403)
     }
 
+    // The recipient must have registered for payment notifications; the
+    // registry is keyed by the recipient's Nostr public key from the `p` tag.
     const recipient = getPaymentRecipient(paymentEvent)
-    const recipientAttestation = recipient.publicKey
-      ? await findAttestationByPubkey(env, recipient.publicKey)
-      : recipient.contact
-        ? await findAttestationByContact(env, recipient.contact)
-        : null
-    if (!recipientAttestation) {
-      return json({ error: 'payment recipient is not verified' }, 404)
+    if (!recipient.publicKey) {
+      return json({ error: 'payment has no known recipient' }, 400)
+    }
+    const recipientWallet = await readWalletRegistry(env, recipient.publicKey)
+    if (!recipientWallet) {
+      return json({ error: 'payment recipient has no registered wallet' }, 404)
     }
 
-    const recipientClient = readAttestation(env, recipientAttestation)
-    const payment = readPayment(env, paymentEvent)
     const bot = await getBotInfo(env)
-    const paymentReference = payment.paymentHash ?? payment.paymentId
+    const paymentReference = readPaymentReference(paymentEvent)
     const startParam = encodeURIComponent(new URLSearchParams({ payment: paymentReference }).toString())
     const miniAppUrl = `https://t.me/${bot.username}?startapp=${startParam}`
 
     await sendTelegramMessage(
       env,
-      recipientClient.chatId,
+      recipientWallet.chatId,
       '⚡ You just received a payment',
       { inline_keyboard: [[{ text: 'Check it out', url: miniAppUrl }]] }
     )

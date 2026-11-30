@@ -221,7 +221,7 @@ export const TelegramSendForm = () => {
                                                 recipientPublicKey: recipientPubkey,
                                                 recipientContact
                                             })
-                                            if (recipientPubkey || recipientContact) {
+                                            if (recipientPubkey) {
                                                 await notifyPayment(paymentEvent.id)
                                             }
                                         }

@@ -11,11 +11,6 @@ export type NostrProfile = {
   lightningAddress?: string
   lnurl?: string
   btcAddress?: string
-  // NIP-05 identifier (<telegram-username>@<backend-domain>) so other Nostr
-  // clients can verify the wallet's identity.
-  nip05?: string
-  // Telegram Mini App deep link so Nostr clients can open the wallet.
-  website?: string
   nostrPublicKey: string
   updatedAt: number
 }
@@ -37,7 +32,6 @@ export type ProfileLookup = {
 
 type NostrConfig = {
   relays: string[]
-  servicePublicKey: string
 }
 
 const DEFAULT_RELAYS = [
@@ -57,31 +51,22 @@ const envRelays = () => (import.meta.env.VITE_NOSTR_RELAYS ?? '')
   .map(relay => relay.trim())
   .filter(Boolean)
 
-const envServicePublicKey = () => import.meta.env.VITE_NOSTR_SERVICE_PUBKEY?.trim()
-
 const loadConfig = async (): Promise<NostrConfig> => {
   const relays = envRelays()
-  const servicePublicKey = envServicePublicKey()
 
-  if (relays.length && servicePublicKey) return { relays, servicePublicKey }
+  if (relays.length) return { relays }
 
   try {
     const response = await fetch(new URL('/config', rpcEndpoint()))
     if (response.ok) {
       const config = await response.json() as Partial<NostrConfig>
-      return {
-        relays: relays.length ? relays : (config.relays?.length ? config.relays : DEFAULT_RELAYS),
-        servicePublicKey: servicePublicKey ?? config.servicePublicKey ?? ''
-      }
+      return { relays: relays.length ? relays : (config.relays?.length ? config.relays : DEFAULT_RELAYS) }
     }
   } catch (error) {
     console.warn('Unable to load Nostr configuration from the backend.', error)
   }
 
-  return {
-    relays: relays.length ? relays : DEFAULT_RELAYS,
-    servicePublicKey: servicePublicKey ?? ''
-  }
+  return { relays: relays.length ? relays : DEFAULT_RELAYS }
 }
 
 export const getNostrConfig = () => {
@@ -134,58 +119,44 @@ const latest = (events: Event[]) => events.sort((a, b) => b.created_at - a.creat
 
 /**
  * Resolves a Telegram handle (or phone number) to a wallet profile without
- * involving the backend: hash the normalized contact, find the service's
- * verification attestation for that hash, then read the referenced kind 0 profile.
+ * involving the backend: hash the normalized contact, then read the kind 0
+ * profile tagged with that contact hash. Nostr is the storage and search
+ * layer; everything happens directly against the relays.
  */
 export const lookupProfile = async (contact: string): Promise<ProfileLookup | null> => {
-  const config = await getNostrConfig()
-  if (!config.servicePublicKey) return null
+  const { relays } = await getNostrConfig()
+  if (!relays.length) return null
 
   const contactHash = await hash(normalizeContact(contact))
   const pool = new SimplePool()
 
   try {
-    const attestations = await pool.querySync(config.relays, {
-      kinds: [30078],
-      authors: [config.servicePublicKey],
-      '#t': ['brio-verified'],
+    const profiles = await pool.querySync(relays, {
+      kinds: [0],
       '#contact': [contactHash],
       limit: 10
     }, { maxWait: RELAY_TIMEOUT_MS })
-    const attestation = latest(attestations.filter(verifyEvent))
-    const publicKey = attestation?.tags.find(([name]) => name === 'p')?.[1]
-    if (!publicKey) return null
 
-    const profiles = await pool.querySync(config.relays, {
-      kinds: [0],
-      authors: [publicKey],
-      limit: 1
-    }, { maxWait: RELAY_TIMEOUT_MS })
-    const profileEvent = latest(profiles.filter(verifyEvent))
-    if (!profileEvent) return null
-
-    let profile: {
-      lightningAddress?: string
-      lnurl?: string
-      lud16?: string
-      btcAddress?: string
+    for (const profileEvent of profiles.filter(verifyEvent).sort((a, b) => b.created_at - a.created_at)) {
+      let profile: {
+        lightningAddress?: string
+        lnurl?: string
+        lud16?: string
+        btcAddress?: string
+      }
+      try {
+        profile = JSON.parse(profileEvent.content) as typeof profile
+      } catch {
+        continue
+      }
+      const address = profile.lightningAddress ?? profile.lnurl ?? profile.lud16
+      if (address) {
+        return { address, publicKey: profileEvent.pubkey, btcAddress: profile.btcAddress }
+      }
     }
-    try {
-      profile = JSON.parse(profileEvent.content) as typeof profile
-    } catch {
-      return null
-    }
-
-    const address = profile.lightningAddress ?? profile.lnurl ?? profile.lud16
-    if (!address) return null
-
-    return {
-      address,
-      publicKey,
-      btcAddress: profile.btcAddress
-    }
+    return null
   } finally {
-    pool.close(config.relays)
+    pool.close(relays)
   }
 }
 
@@ -198,12 +169,12 @@ export type FetchedNostrProfile = {
 export const fetchNostrProfile = async (
   publicKey: string
 ): Promise<FetchedNostrProfile | null> => {
-  const config = await getNostrConfig()
-  if (!config.relays.length) return null
+  const { relays } = await getNostrConfig()
+  if (!relays.length) return null
 
   const pool = new SimplePool()
   try {
-    const events = await pool.querySync(config.relays, {
+    const events = await pool.querySync(relays, {
       kinds: [0],
       authors: [publicKey],
       limit: 1
@@ -220,7 +191,7 @@ export const fetchNostrProfile = async (
 
     return { eventId: event.id, createdAt: event.created_at, profile }
   } finally {
-    pool.close(config.relays)
+    pool.close(relays)
   }
 }
 
@@ -248,39 +219,22 @@ export const publishProfile = async (
   })
 }
 
-// NIP-58 badge acceptance (kind 30008): the wallet publishes this from its
-// own key so Nostr clients display the "Verified Brio User" badge on the
-// profile. `badgeIdentifier` is `30009:<servicePublicKey>:<badgeId>` as
-// awarded by the backend.
-export const publishBadgeAcceptance = async (
-  mnemonic: string,
-  badgeIdentifier: string
-) => {
-  const identity = await deriveNostrIdentity(mnemonic)
-  return publish(identity.secretKey, {
-    kind: 30008,
-    created_at: Math.floor(Date.now() / 1000),
-    tags: [
-      ['a', badgeIdentifier],
-      ['p', identity.publicKey]
-    ],
-    content: ''
-  })
-}
-
+/**
+ * Publishes the payment record the Telegram notification opens. The content
+ * stays encrypted (to the recipient's key when known, otherwise to the
+ * sender's own key) so relays never see the payment details. The payment
+ * hash is duplicated as a tag so the backend can build the deep link
+ * without decrypting anything.
+ */
 export const publishPayment = async (
   mnemonic: string,
   payment: PaymentPublication
-) => {  const identity = await deriveNostrIdentity(mnemonic)
-  const config = await getNostrConfig()
-  if (!config.servicePublicKey) {
-    throw new Error('The Brio Nostr service public key is not configured.')
-  }
-
+) => {
+  const identity = await deriveNostrIdentity(mnemonic)
   const createdAt = Math.floor(Date.now() / 1000)
   const conversationKey = nip44.v2.utils.getConversationKey(
     identity.secretKey,
-    config.servicePublicKey
+    payment.recipientPublicKey ?? identity.publicKey
   )
   const content = {
     paymentId: payment.paymentId,
@@ -293,6 +247,7 @@ export const publishPayment = async (
     ['d', `brio:payment:${payment.paymentId}`],
     ['t', 'brio-payment']
   ]
+  if (payment.paymentHash) tags.push(['payment_hash', payment.paymentHash])
   if (payment.recipientPublicKey) tags.push(['p', payment.recipientPublicKey])
   if (payment.recipientContact) tags.push(['contact', payment.recipientContact])
 

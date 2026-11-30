@@ -1,10 +1,8 @@
 import type { Env } from '../env.js'
 import { json } from '../http.js'
 import { getBotInfo, sendTelegramMessage } from '../bot/index.js'
-import { findAttestationByPubkey, readAttestation } from '../rpc/nostr.js'
 import {
   formatReceivedMessage,
-  getWebhookSecret,
   hmacToken,
   parseWebhookEvent,
   readWalletRegistry,
@@ -14,25 +12,16 @@ import {
 
 const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/i
 
-// Resolves the chat to notify. The KV registry is the fast path; the Nostr
-// attestation is the fallback so notifications keep working without KV.
+// Resolves the chat to notify. The KV registry written during onboarding is
+// the only source: it stores the per-wallet secret and the chat id.
 const resolveWallet = async (
   env: Env,
   nostrPublicKey: string,
   token: string
-): Promise<{ chatId: string; registry: WalletRegistry | null } | null> => {
+): Promise<{ chatId: string; registry: WalletRegistry } | null> => {
   const registry = await readWalletRegistry(env, nostrPublicKey)
-  if (registry) {
-    if (registry.secret !== token) return null
-    return { chatId: registry.chatId, registry }
-  }
-
-  // Without KV the token must match the derived HMAC and the chat id comes
-  // from the verification attestation published on the relays.
-  if (token !== await hmacToken(getWebhookSecret(env), nostrPublicKey)) return null
-  const attestation = await findAttestationByPubkey(env, nostrPublicKey)
-  if (!attestation) return null
-  return { chatId: readAttestation(env, attestation).chatId, registry: null }
+  if (!registry || registry.secret !== token) return null
+  return { chatId: registry.chatId, registry }
 }
 
 const isFailure = (status?: string) =>
@@ -74,10 +63,7 @@ export const handleSparkWebhook = async (request: Request, env: Env): Promise<Re
   try {
     const bot = await getBotInfo(env)
     const miniAppUrl = `https://t.me/${bot.username}?startapp=wallet`
-    const message = formatReceivedMessage(
-      event,
-      wallet.registry?.btcAddress ?? wallet.registry?.lightningAddress
-    )
+    const message = formatReceivedMessage(event, wallet.registry.btcAddress ?? wallet.registry.lightningAddress)
     await sendTelegramMessage(env, wallet.chatId, message, {
       inline_keyboard: [[{ text: 'Open Brio', url: miniAppUrl }]]
     })

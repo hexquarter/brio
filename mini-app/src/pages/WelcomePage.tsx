@@ -29,7 +29,7 @@ export const WelcomePage: FC = () => {
   const startParams = new URLSearchParams(startParam)
   const paymentId = startParams.get('payment')
   // Gateway deep links: a bare npub in start_param opens the send screen
-  // with that Nostr recipient prefilled (see the backend /resolve endpoints).
+  // with that Nostr recipient prefilled (resolved against the relays).
   const recipientNpub = startParam.startsWith('npub1')
     ? startParam
     : startParams.get('npub')

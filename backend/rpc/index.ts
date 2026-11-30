@@ -3,7 +3,6 @@ import type { Env } from '../env.js'
 import { json } from '../http.js'
 import { botInfoHandler } from './bot-service/bot-info.js'
 import { notifyPaymentHandler } from './payment-service/notifyPayment.js'
-import { verifyProfileHandler } from './user-service/verifyProfile.js'
 import { registerWebhookHandler } from './webhook-service/registerWebhook.js'
 
 const OperationSchema = z.object({
@@ -15,7 +14,6 @@ type Handler = (payload: unknown, env: Env, request: Request) => Promise<Respons
 
 const handlers: Record<string, Handler> = {
   'bot-info': botInfoHandler,
-  'verify-profile': verifyProfileHandler,
   'notify-payment': notifyPaymentHandler,
   'register-payment-webhook': registerWebhookHandler
 }
